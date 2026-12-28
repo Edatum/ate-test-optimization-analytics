@@ -1,0 +1,12 @@
+# Core analysis (analyze_ate.py, fix_charts.py and ate_test_optimization.ipynb)
+numpy
+pandas
+scipy
+scikit-learn
+matplotlib
+
+# Notebook build and presentation build
+nbformat
+python-pptx
+jupyter
+ipython
