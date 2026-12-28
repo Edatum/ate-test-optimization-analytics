@@ -127,7 +127,7 @@ full_pct = [p["full_test_pct"] for p in adaptive_policies]
 x = np.arange(len(p_labels))
 w = 0.36
 b1 = ax1.bar(x - w/2, t_saved, width=w, color=BLUE, label="Avg ATE Test Time Saved (%)")
-b2 = ax1.bar(x + w/2, full_pct, width=w, color=LIGHT_BLUE, edgecolor=MID_BLUE, lw=0.8, label="Dies Escalated to Full Test (%)")
+b2 = ax1.bar(x + w/2, full_pct, width=w, color=LIGHT_BLUE, edgecolor=MID_BLUE, lw=0.8, label="Traces Escalated to Full Test (%)")
 
 for bar in b1:
     h = bar.get_height()
@@ -189,7 +189,7 @@ ax.set_yticklabels(short_names, fontsize=8.8)
 ax.invert_yaxis()
 ax.set_xlim(0, 1.15)
 ax.set_xlabel("Holdout Test Score (n = 6,164 unseen waveforms)", fontsize=9.5, fontweight="bold", color=NAVY)
-ax.set_title("Supervised Models Lead Screening and Unsupervised Models Add Drift Guard", fontsize=10.3, fontweight="bold", color=NAVY, loc="left", pad=26)
+ax.set_title("Supervised Models Lead; Unsupervised Models Recover Labeled Faults", fontsize=10.3, fontweight="bold", color=NAVY, loc="left", pad=26)
 ax.grid(axis="x", color=GRID, lw=0.7)
 ax.spines["top"].set_visible(False)
 ax.spines["right"].set_visible(False)

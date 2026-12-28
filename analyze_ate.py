@@ -36,8 +36,13 @@ n_total = n_train + n_test
 
 # Stage 1: Data radiography and quality audit
 all_X = np.vstack([X_train, X_test])
+y_all = np.concatenate([y_train, y_test])
 unique_rows = np.unique(all_X, axis=0).shape[0]
-extreme_rows = int((np.abs(all_X) > 5.0).any(axis=1).sum())
+extreme_mask = (np.abs(all_X) > 5.0).any(axis=1)
+extreme_rows = int(extreme_mask.sum())
+non_extreme_rows = int((~extreme_mask).sum())
+extreme_abnormal = int(y_all[extreme_mask].sum())
+non_extreme_abnormal = int(y_all[~extreme_mask].sum())
 
 # I check train vs test distribution drift per time step using the KS test
 ks_stats = []
@@ -76,6 +81,11 @@ audit = {
     "value_min": round(float(all_X.min()), 4),
     "value_max": round(float(all_X.max()), 4),
     "extreme_gt5_waveforms": extreme_rows,
+    "extreme_gt5_abnormal": extreme_abnormal,
+    "extreme_gt5_abnormal_pct": round(float(extreme_abnormal / extreme_rows * 100), 2) if extreme_rows else 0.0,
+    "non_extreme_waveforms": non_extreme_rows,
+    "non_extreme_abnormal": non_extreme_abnormal,
+    "non_extreme_abnormal_pct": round(float(non_extreme_abnormal / non_extreme_rows * 100), 2) if non_extreme_rows else 0.0,
     "train_test_ks_median": round(float(np.median(ks_stats)), 4),
     "train_test_ks_max": round(float(np.max(ks_stats)), 4),
     "train_test_ks_p_lt_001": int((ks_pvals < 0.01).sum()),
@@ -123,8 +133,9 @@ def eval_scores(y_true, scores, threshold):
         "tp": int(tp), "fp": int(fp), "tn": int(tn), "fn": int(fn),
     }
 
-def pick_high_recall_threshold(y_true, scores, target_recall=0.96):
-    # I pick the highest threshold on train CV that keeps recall at or above the target
+def pick_cv_target96_threshold(y_true, scores, target_recall=0.96):
+    # Highest train-CV threshold that still keeps out-of-fold recall at or above 0.96.
+    # This is a CV operating point, not a guarantee that holdout recall stays at 96%.
     order = np.argsort(-scores)
     y_sorted = y_true[order]
     s_sorted = scores[order]
@@ -135,6 +146,17 @@ def pick_high_recall_threshold(y_true, scores, target_recall=0.96):
     if len(idx) == 0:
         return 0.5
     return float(s_sorted[idx[0]])
+
+def wilson_ci(successes, n, z=1.96):
+    # 95% Wilson score interval for a binomial proportion
+    if n <= 0:
+        return 0.0, 0.0
+    p = successes / float(n)
+    z2 = z * z
+    den = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / den
+    margin = z * np.sqrt((p * (1.0 - p) / n) + (z2 / (4.0 * n * n))) / den
+    return max(0.0, center - margin), min(1.0, center + margin)
 
 # Stage 2: Full-sequence (152 steps) model comparison
 X_tr_full = make_prefix_features(X_train, n_steps)
@@ -168,17 +190,17 @@ for name, mdl in models_spec.items():
     cv_probs[name] = oof
     test_probs[name] = te_p
     trained_models[name] = mdl
-    thr_96 = pick_high_recall_threshold(y_train, oof, target_recall=0.96)
+    thr_96 = pick_cv_target96_threshold(y_train, oof, target_recall=0.96)
     res_cv = eval_scores(y_train, oof, 0.5)
     res_te_def = eval_scores(y_test, te_p, 0.5)
-    res_te_hi = eval_scores(y_test, te_p, thr_96)
+    res_te_cv96 = eval_scores(y_test, te_p, thr_96)
     model_results[name] = {
         "type": "Supervised",
         "cv_roc_auc": res_cv["roc_auc"],
         "cv_pr_auc": res_cv["pr_auc"],
         "test_default": res_te_def,
-        "test_high_recall": res_te_hi,
-        "high_recall_threshold": round(thr_96, 4),
+        "test_recall_at_cv96_thr": res_te_cv96,
+        "cv_target96_threshold": round(thr_96, 4),
     }
 
 # Unsupervised anomaly detectors trained ONLY on normal train waveforms
@@ -234,9 +256,9 @@ for pct in pct_grid:
     oof_k = cross_val_predict(rf_k, X_tr_k, y_train, cv=cv, method="predict_proba")[:, 1]
     rf_k.fit(X_tr_k, y_train)
     te_k = rf_k.predict_proba(X_te_k)[:, 1]
-    thr_k = pick_high_recall_threshold(y_train, oof_k, target_recall=0.96)
+    thr_k = pick_cv_target96_threshold(y_train, oof_k, target_recall=0.96)
     ev_def = eval_scores(y_test, te_k, 0.5)
-    ev_hi = eval_scores(y_test, te_k, thr_k)
+    ev_cv96 = eval_scores(y_test, te_k, thr_k)
     prefix_models[pct] = rf_k
     prefix_test_probs[pct] = te_k
     prefix_cv_probs[pct] = oof_k
@@ -251,10 +273,10 @@ for pct in pct_grid:
         "test_recall_default": ev_def["recall"],
         "test_fpr_default": ev_def["fpr"],
         "test_f1_default": ev_def["f1"],
-        "test_recall_hi": ev_hi["recall"],
-        "test_escape_hi": ev_hi["escape_rate"],
-        "test_fpr_hi": ev_hi["fpr"],
-        "thr_hi": round(thr_k, 4),
+        "test_recall_at_cv96_thr": ev_cv96["recall"],
+        "test_escape_at_cv96_thr": ev_cv96["escape_rate"],
+        "test_fpr_at_cv96_thr": ev_cv96["fpr"],
+        "cv_target96_threshold": round(thr_k, 4),
     })
 
 # Stage 4: Two-stage adaptive early-exit ATE policy
@@ -285,6 +307,8 @@ for label, pct, t_low, t_high in policy_specs:
     avg_steps = (early_pass.sum() + early_fail.sum()) * k + uncertain.sum() * n_steps
     avg_steps = avg_steps / float(n_test)
     time_saved_pct = (1.0 - avg_steps / float(n_steps)) * 100.0
+    n_abnormal = int(y_test.sum())
+    rec_lo, rec_hi = wilson_ci(int(tp), n_abnormal)
     adaptive_policies.append({
         "policy": label,
         "prefix_pct": pct,
@@ -297,12 +321,18 @@ for label, pct, t_low, t_high in policy_specs:
         "avg_steps": round(float(avg_steps), 2),
         "time_saved_pct": round(float(time_saved_pct), 2),
         "recall": round(float(rec), 4),
+        "recall_wilson_95_low": round(float(rec_lo), 4),
+        "recall_wilson_95_high": round(float(rec_hi), 4),
+        "recall_wilson_95_low_pct": round(float(rec_lo * 100), 2),
+        "recall_wilson_95_high_pct": round(float(rec_hi * 100), 2),
         "escape_rate_pct": round(float((1.0 - rec) * 100), 2),
         "fpr_pct": round(float(fpr * 100), 2),
         "precision": round(float(prec), 4),
         "f1": round(float(f1), 4),
         "fn": int(fn),
         "fp": int(fp),
+        "tp": int(tp),
+        "n_abnormal": n_abnormal,
     })
 
 # Stage 5: Stress tests (20-seed stability + calibration + segment importance)
@@ -405,10 +435,10 @@ for k, v in model_results.items():
     print(f"  {k}: test_ROC={v['test_default']['roc_auc']} test_PR={v['test_default']['pr_auc']} rec={v['test_default']['recall']} fpr={v['test_default']['fpr']}")
 print("\nTRUNCATION:")
 for r in trunc_rows:
-    print(f"  {r['pct']:3d}% ({r['steps']:3d} steps): test_ROC={r['test_roc_auc']} test_PR={r['test_pr_auc']} rec_def={r['test_recall_default']} rec_hi={r['test_recall_hi']} fpr_hi={r['test_fpr_hi']}")
+    print(f"  {r['pct']:3d}% ({r['steps']:3d} steps): test_ROC={r['test_roc_auc']} test_PR={r['test_pr_auc']} rec_def={r['test_recall_default']} rec_cv96={r['test_recall_at_cv96_thr']} fpr_cv96={r['test_fpr_at_cv96_thr']}")
 print("\nADAPTIVE EARLY-EXIT POLICIES:")
 for p in adaptive_policies:
-    print(f"  {p['policy']}: time_saved={p['time_saved_pct']}% recall={p['recall']} escape={p['escape_rate_pct']}% fpr={p['fpr_pct']}% full_test={p['full_test_pct']}%")
+    print(f"  {p['policy']}: time_saved={p['time_saved_pct']}% recall={p['recall']} wilson95=[{p['recall_wilson_95_low_pct']}-{p['recall_wilson_95_high_pct']}] escape={p['escape_rate_pct']}% fpr={p['fpr_pct']}% full_test={p['full_test_pct']}%")
 print("\nSTABILITY (20 seeds, 40% prefix):", json.dumps(stress_tests["stability_20_seeds_40pct"]))
 print("\nCALIBRATION:", json.dumps(cal_tiers))
 print("\nSEGMENTS:", json.dumps(segment_stats))
@@ -517,7 +547,7 @@ full_pct = [p["full_test_pct"] for p in adaptive_policies]
 x = np.arange(len(p_labels))
 w = 0.36
 b1 = ax1.bar(x - w/2, t_saved, width=w, color=BLUE, label="Avg ATE Test Time Saved (%)")
-b2 = ax1.bar(x + w/2, full_pct, width=w, color=LIGHT_BLUE, edgecolor=MID_BLUE, lw=0.8, label="Dies Escalated to Full Test (%)")
+b2 = ax1.bar(x + w/2, full_pct, width=w, color=LIGHT_BLUE, edgecolor=MID_BLUE, lw=0.8, label="Traces Escalated to Full Test (%)")
 
 for bar in b1:
     h = bar.get_height()
@@ -579,7 +609,7 @@ ax.set_yticklabels(short_names, fontsize=8.8)
 ax.invert_yaxis()
 ax.set_xlim(0, 1.13)
 ax.set_xlabel("Holdout Test Score (n = 6,164 unseen waveforms)", fontsize=9.5, fontweight="bold", color=NAVY)
-ax.set_title("Supervised Models Lead Known-Defect Screening; PCA Adds a Drift Guard", fontsize=10.6, fontweight="bold", color=NAVY, loc="left", pad=10)
+ax.set_title("Supervised Models Lead; Unsupervised Models Recover Labeled Faults", fontsize=10.6, fontweight="bold", color=NAVY, loc="left", pad=10)
 ax.grid(axis="x", color=GRID, lw=0.7)
 ax.spines["top"].set_visible(False)
 ax.spines["right"].set_visible(False)
