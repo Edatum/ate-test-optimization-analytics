@@ -4,7 +4,7 @@ An adaptive two-stage test policy that decides early whether a waveform is clear
 
 **Decision this analysis enables:** whether an ATE-style test flow can stop early on most traces to free tester capacity, and how much abnormal-trace recall would be given up by doing so.
 
-**[LinkedIn](https://www.linkedin.com/in/biengineer)** · **[GitHub](https://github.com/Edatum)**
+**[LinkedIn](https://www.linkedin.com/in/biengineer)** · **[GitHub](https://github.com/Edatum)** · [View Visual Case Study in Notion](https://eduardosafe.notion.site/Post-Silicon-ATE-Test-Time-Optimization-and-Process-Drift-Analytics-443713db3510816784fdf65c4d0ea9d0) · [Full EdoAnalytics Portfolio](https://eduardosafe.notion.site/Portfolio-Eduardo-Santos-Flores-43a713db3510814eb1dae7df923ae284)
 
 ---
 
@@ -120,4 +120,4 @@ Wafer dataset, UCR Time Series Classification Archive, originally from R. Olszew
 
 ---
 
-**Eduardo Santos Flores** · EdoAnalytics · [LinkedIn](https://www.linkedin.com/in/biengineer) · [GitHub](https://github.com/Edatum)
+**Eduardo Santos Flores** · EdoAnalytics · [LinkedIn](https://www.linkedin.com/in/biengineer) · [GitHub](https://github.com/Edatum) · [Notion Portfolio](https://eduardosafe.notion.site/Portfolio-Eduardo-Santos-Flores-43a713db3510814eb1dae7df923ae284)
