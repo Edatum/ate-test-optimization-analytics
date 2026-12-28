@@ -1,10 +1,10 @@
 # Post-Silicon ATE Test Time Optimization and Process Drift Analytics
 
-An adaptive two-stage test policy that decides early whether a die is clearly normal or abnormal, using only the first part of its wafer sensor trace.
+An adaptive two-stage test policy that decides early whether a waveform is clearly normal or abnormal, using only the first part of its sensor trace.
 
-**Decision this analysis enables:** whether an ATE test flow can stop early on most dies to free tester capacity, and how much abnormal-die recall would be given up by doing so.
+**Decision this analysis enables:** whether an ATE-style test flow can stop early on most traces to free tester capacity, and how much abnormal-trace recall would be given up by doing so.
 
-**[View Visual Case Study in Notion](https://app.notion.com/p/443713db3510816784fdf65c4d0ea9d0)** · **[Full EdoAnalytics Portfolio](https://app.notion.com/p/43a713db3510814eb1dae7df923ae284)**
+**[LinkedIn](https://www.linkedin.com/in/biengineer)** · **[GitHub](https://github.com/Edatum)**
 
 ---
 
@@ -14,23 +14,25 @@ An adaptive two-stage test policy that decides early whether a die is clearly no
 | --- | --- | --- | --- | --- |
 | Full-sequence holdout ROC-AUC | Ranking quality of the Random Forest using all 152 time steps | Official holdout: 6,164 test waveforms (665 abnormal) | **0.9996** (PR-AUC 0.9964) | [metrics_summary.json](metrics_summary.json) → model_results |
 | Adaptive test-time reduction | Reduction in average measured steps versus testing the full sequence | Balanced policy (40% prefix, medium band), 6,164 test waveforms | **56.03%** (average 66.83 of 152 steps) | metrics_summary.json → adaptive_policies |
-| Abnormal recall under the policy | Share of abnormal test dies flagged by the adaptive policy | 665 abnormal test waveforms | **96.69%** (escape rate 3.31%) | metrics_summary.json → adaptive_policies |
+| Abnormal recall under the policy | Share of abnormal test waveforms flagged by the adaptive policy | 665 abnormal test waveforms | **96.69%** (escape rate 3.31%; 95% Wilson CI 95.04%-97.81%) | metrics_summary.json → adaptive_policies |
 | Stability | Mean holdout ROC-AUC of the 40%-prefix model across repeated training subsamples | 20 seeds | **0.9986 ± 0.0005** | metrics_summary.json → stress_tests |
 
 ## Business and Engineering Problem
 
-ATE test time is a direct cost driver in post-silicon screening. If a classifier can decide early that a die is clearly normal or clearly abnormal, most dies can skip the rest of the test. This project measures how much of the waveform is needed, designs early-exit policies, and checks model stability and calibration.
+ATE test time is a direct cost driver in post-silicon screening. If a classifier can decide early that a trace is clearly normal or clearly abnormal, most traces can skip the rest of the sequence. This project measures how much of the waveform is needed, designs early-exit policies, and checks model stability and calibration.
 
-**Data.** [UCR Time Series Classification Archive, Wafer dataset](https://www.timeseriesclassification.com/description.php?Dataset=Wafer) (R. Olszewski, 2001): 7,164 unique inline wafer sensor waveforms of 152 time steps, with no missing values and no duplicates. Official split: 1,000 training waveforms (97 abnormal, 9.70%) and 6,164 test waveforms (665 abnormal, 10.79%). The bundled Wafer.txt documentation reports slightly different abnormal rates; all figures here come from direct verification of the files (see [sources.md](sources.md)).
+**Data.** [UCR Time Series Classification Archive, Wafer dataset](https://www.timeseriesclassification.com/description.php?Dataset=Wafer) (R. Olszewski, 2001): 7,164 unique inline wafer-processing sensor waveforms of 152 time steps, with no missing values and no duplicates. The bundled `data/Wafer.txt` note states that each series is the measurement stream from one sensor while one wafer was processed by one tool. This project uses those traces as a public time-series analogue for a multi-step post-silicon ATE sequence. Official split: 1,000 training waveforms (97 abnormal, 9.70%) and 6,164 test waveforms (665 abnormal, 10.79%). The bundled Wafer.txt documentation reports slightly different abnormal rates; all figures here come from direct verification of the files (see [sources.md](sources.md)).
 
 ## Observed Findings
 
 - Normal and abnormal traces already diverge early in the sequence (peak separation at step t8, KS = 0.6549), which is what makes early exit possible.
+- Extreme magnitude is not a reliable fault marker: among the 821 traces with `|value| > 5`, 7.31% are abnormal, versus 11.07% among the remaining 6,343 traces.
 - A model using only the first 40% of the sequence (61 of 152 steps) keeps holdout ROC-AUC 0.9991 and PR-AUC 0.9922.
-- Under the Balanced policy, 84.38% of dies pass early, 9.21% fail early, and only 6.41% go on to the full test.
-- An Ultra-Fast policy (20% prefix) reaches a 72.19% test-time reduction with 97.14% recall.
-- Scores are well calibrated: dies scored 0.0-0.1 (n = 5,247) had a 0.00% actual abnormal rate, and dies scored 0.8-1.0 (n = 586) had 99.49%.
-- The unsupervised Isolation Forest reaches holdout ROC-AUC 0.9971 with 100% recall, which makes it a candidate guard for unseen drift patterns.
+- Under the Balanced policy, 84.38% of traces pass early, 9.21% fail early, and only 6.41% go on to the full sequence.
+- An Ultra-Fast policy (20% prefix) reaches a 72.19% test-time reduction with 97.14% recall (19 escapes). Balanced recall is 96.69% (22 escapes). The 95% Wilson intervals overlap (Ultra-Fast 95.58%-98.16%, Balanced 95.04%-97.81%), so the two recall rates are a statistical tie on this holdout.
+- Balanced is the documented operating point because of a pre-defined engineering criterion: require a 40% waveform coverage floor (step 61) before early exit. That choice is a coverage rule. Ultra-Fast remains the maximum-savings alternative.
+- Scores are well calibrated: traces scored 0.0-0.1 (n = 5,247) had a 0.00% actual abnormal rate, and traces scored 0.8-1.0 (n = 586) had 99.49%.
+- Isolation Forest detects the labeled fault traces without using labels: holdout ROC-AUC 0.9971, 100% recall, and a 7.07% false-alarm rate (389 normal traces flagged). Catching novel unseen drift is a pilot hypothesis to validate on production streams.
 
 ![Two-stage adaptive early-exit cuts ATE time while keeping high recall](charts/chart3_adaptive_early_exit.png)
 
@@ -41,18 +43,31 @@ ATE test time is a direct cost driver in post-silicon screening. If a classifier
 **Observed facts.** All KPI values come from metrics_summary.json, which is reproduced exactly by re-running [analyze_ate.py](analyze_ate.py) after extracting data/Wafer.zip.
 
 **Assumptions (illustrative, not measured).**
-- The economics model assumes 10M dies per year, baseline test times of 2, 4, or 6 seconds per die, tester costs of USD 0.04-0.08 per second, and 7,000 productive hours per tester-year. In the base case (4 s, USD 0.06/s), the 56.03% reduction equals about 6,226 tester-hours and USD 1.34M per year. These are scenario assumptions, not tester billing data.
-- Test time is treated as proportional to the number of measured steps.
+- The economics model is an illustrative ATE scaling scenario. It assumes 10M SoC dies per year, baseline test times of 2, 4, or 6 seconds per die, tester costs of USD 0.04-0.08 per second, 7,000 productive hours per tester-year, and that test time scales proportionally with the number of measured waveform steps. In the base case (4 s, USD 0.06/s), the 56.03% Balanced reduction equals about 6,226 tester-hours and USD 1.34M per year. These are scenario assumptions, not tester billing data.
+- The raw UCR rows are wafer-processing sensor traces. Mapping those traces onto post-silicon ATE dies is an analogy used for the portfolio scenario.
 
 **What the data does not contain.**
 - Wafer-map coordinates, PVT corner tags, tester IDs, or real test durations and costs.
 - More than one sensor channel per wafer.
+- Post-silicon ATE parametric logs.
 
 **Method caveats.**
 - Results come from one public dataset; near-perfect separation on this dataset may not transfer to other products or failure modes.
 - Every escaped defect carries downstream cost, so recall trade-offs must be judged with real escape costs.
+- Isolation Forest flagged every labeled abnormal holdout trace and also flagged 389 normal traces (7.07% false-alarm rate). That false-alarm cost matters if the detector is used as an automatic fail gate.
 
-**Hypotheses to test, not guaranteed outcomes.** Running the adaptive policy in shadow mode alongside full tests, and keeping the unsupervised guard on sampled full-length tests, are proposed pilots to validate on production tester data.
+**Hypotheses to test, not guaranteed outcomes.** Running the adaptive policy in shadow mode alongside full tests, and keeping the unsupervised guard on sampled full-length tests, are proposed pilots to validate on production tester data. Novel drift detection is part of that pilot, not a result already shown on this holdout.
+
+## Data Dictionary and Decision Log
+
+A concise dictionary and the pre-defined operating choices live in [sources.md](sources.md):
+
+- 152 standardized time steps; label `-1` abnormal and `1` normal
+- 13 engineered prefix features from `make_prefix_features`
+- 40% prefix coverage floor, 0.12/0.80 probability bands, 0.96 CV recall target
+- Illustrative `KS > 0.10` retrain trigger versus the observed maximum train-test KS of 0.0629
+
+`cv_target96_threshold` is selected on train cross-validation. Applying that threshold on holdout can drop recall. For the full-sequence Random Forest, holdout recall is 96.69% at threshold 0.50 and 90.68% at the CV-selected threshold 0.6785.
 
 ## Repository Structure
 
@@ -65,7 +80,7 @@ ate-test-optimization-analytics/
 ├── build_notebook.py                           # Rebuilds the notebook
 ├── build_deck.py                               # Rebuilds the PowerPoint deck
 ├── metrics_summary.json                        # All reported metrics
-├── sources.md                                  # Dataset reference and cost-model assumptions
+├── sources.md                                  # Dataset reference, data dictionary, decision log, cost-model assumptions
 ├── requirements.txt
 ├── .gitignore
 ├── data/
@@ -78,7 +93,7 @@ ate-test-optimization-analytics/
 
 ## Tech Stack
 
-Python, pandas, NumPy, SciPy, scikit-learn (Random Forest, HistGradientBoosting, Logistic Regression, PCA reconstruction, Isolation Forest), Matplotlib, Jupyter Notebook, python-pptx. Executive presentation in PowerPoint and PDF.
+Python, pandas, NumPy, SciPy, scikit-learn (Random Forest, HistGradientBoosting, Logistic Regression, PCA reconstruction, Isolation Forest), Matplotlib, Jupyter Notebook, python-pptx. Executive presentation in PowerPoint and PDF. Library versions are pinned in [requirements.txt](requirements.txt).
 
 ## How to Run
 
@@ -105,4 +120,4 @@ Wafer dataset, UCR Time Series Classification Archive, originally from R. Olszew
 
 ---
 
-**Eduardo Santos Flores** · EdoAnalytics · [LinkedIn](https://www.linkedin.com/in/biengineer) · [Notion Portfolio](https://app.notion.com/p/43a713db3510814eb1dae7df923ae284)
+**Eduardo Santos Flores** · EdoAnalytics · [LinkedIn](https://www.linkedin.com/in/biengineer) · [GitHub](https://github.com/Edatum)

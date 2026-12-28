@@ -8,7 +8,7 @@ nb = nbf.v4.new_notebook()
 cells = [
     nbf.v4.new_markdown_cell("""# Post-Silicon ATE Test Time Optimization and Process Drift Analytics
 
-In this notebook I analyze 7,164 real inline semiconductor wafer sensor waveforms from the UCR Wafer dataset (Olszewski, 2001). The goal is to test if an automated test equipment (ATE) system can stop measuring early on clear normal or abnormal chips while keeping defect recall high, and to add a label-free anomaly guard for process drift."""),
+In this notebook I analyze 7,164 inline wafer-processing sensor waveforms from the UCR Wafer dataset (Olszewski, 2001). The bundled `data/Wafer.txt` note states that each series is the measurement stream from one sensor while one wafer was processed by one tool. I use those traces as a public time-series analogue for a multi-step post-silicon ATE sequence. The goal is to test if a classifier can stop measuring early on clearly normal or abnormal traces while keeping defect recall high, and to measure a label-free anomaly detector on the labeled holdout faults."""),
 
     nbf.v4.new_markdown_cell("## Phase 1. Data Radiography and Quality Audit"),
     nbf.v4.new_code_cell("""import os, json
@@ -31,6 +31,10 @@ all_X = np.vstack([X_train, X_test])
 print(f"Train shape: {X_train.shape}, Abnormal: {y_train.sum()} ({y_train.mean()*100:.2f}%)")
 print(f"Test shape:  {X_test.shape}, Abnormal: {y_test.sum()} ({y_test.mean()*100:.2f}%)")
 print(f"Missing values: {np.isnan(all_X).sum()}, Exact duplicates: {all_X.shape[0] - np.unique(all_X, axis=0).shape[0]}")
+y_all = np.concatenate([y_train, y_test])
+extreme_mask = (np.abs(all_X) > 5.0).any(axis=1)
+print(f"Extreme |value| > 5 traces: {int(extreme_mask.sum())}, abnormal rate {y_all[extreme_mask].mean()*100:.2f}%")
+print(f"Remaining traces: {int((~extreme_mask).sum())}, abnormal rate {y_all[~extreme_mask].mean()*100:.2f}%")
 
 # I check train vs test distribution drift across all 152 steps
 drift_ks = np.array([ks_2samp(X_train[:, t], X_test[:, t])[0] for t in range(X_train.shape[1])])
@@ -38,7 +42,7 @@ sep_ks = np.array([ks_2samp(X_train[y_train == 0, t], X_train[y_train == 1, t])[
 print(f"Median train-test drift KS: {np.median(drift_ks):.4f}, Max KS: {np.max(drift_ks):.4f}")
 print(f"Strongest normal-vs-abnormal separation step on train: t{np.argmax(sep_ks)} (KS = {np.max(sep_ks):.4f})")"""),
 
-    nbf.v4.new_markdown_cell("""**Conclusion.** The dataset has 7,164 unique waveforms across 152 steps with zero missing values and zero duplicates. I caught a small documentation mismatch because the bundled Wafer.txt file reports 10.7% abnormal in train and 12.1% in test, while the actual files contain 9.70% abnormal in train (97 of 1,000) and 10.79% in test (665 of 6,164). Train-to-test drift is low with a median KS of 0.0425, and normal versus abnormal traces already diverge strongly at step t8 (KS = 0.6549)."""),
+    nbf.v4.new_markdown_cell("""**Conclusion.** The dataset has 7,164 unique waveforms across 152 steps with zero missing values and zero duplicates. I caught a small documentation mismatch because the bundled Wafer.txt file reports 10.7% abnormal in train and 12.1% in test, while the actual files contain 9.70% abnormal in train (97 of 1,000) and 10.79% in test (665 of 6,164). Train-to-test drift is low with a median KS of 0.0425 and a maximum KS of 0.0629, and normal versus abnormal traces already diverge strongly at step t8 (KS = 0.6549). Among the 821 traces with at least one reading `|value| > 5`, 7.31% are abnormal, versus 11.07% among the remaining traces, so extreme magnitude is not a reliable fault marker here."""),
 
     nbf.v4.new_markdown_cell("## Phase 2. Supervised and Unsupervised Model Comparison"),
     nbf.v4.new_code_cell("""from sklearn.preprocessing import StandardScaler
@@ -111,7 +115,7 @@ rows.append({"Model": "Isolation Forest", "Type": "Unsupervised", "ROC_AUC": rou
 
 pd.DataFrame(rows)"""),
 
-    nbf.v4.new_markdown_cell("""**Conclusion.** Random Forest won on the 6,164 unseen test waveforms with 0.9996 ROC-AUC, 0.9964 PR-AUC, 96.69% abnormal recall, and a 0.36% false alarm rate. Tree models beat Logistic Regression (0.8703 PR-AUC) by a wide margin because defect waveforms shift non-linearly across time steps. Isolation Forest trained only on 903 normal waveforms still reached 0.9971 ROC-AUC and 100% recall at a 7.07% false alarm rate, so it works well as a label-free drift guard for new failure modes."""),
+    nbf.v4.new_markdown_cell("""**Conclusion.** Random Forest won on the 6,164 unseen test waveforms with 0.9996 ROC-AUC, 0.9964 PR-AUC, 96.69% abnormal recall, and a 0.36% false alarm rate. Tree models beat Logistic Regression (0.8703 PR-AUC) by a wide margin because defect waveforms shift non-linearly across time steps. Isolation Forest trained only on 903 normal waveforms still reached 0.9971 ROC-AUC and 100% recall, while flagging 389 normal traces (7.07% false-alarm rate). It detects the labeled fault traces without using labels. Catching novel unseen drift is a pilot hypothesis to validate on production streams."""),
 
     nbf.v4.new_markdown_cell("## Phase 3. Test-Time Truncation and Two-Stage Adaptive Early-Exit"),
     nbf.v4.new_code_cell("""trunc_out = []
@@ -145,12 +149,20 @@ for name, pct, t_lo, t_hi in [
     pred[uncertain] = (rf_full_probs[uncertain] >= 0.5).astype(int)
     tn, fp, fn, tp = confusion_matrix(y_test, pred).ravel()
     avg_steps = ((early_pass.sum() + early_fail.sum()) * k + uncertain.sum() * n_steps) / len(y_test)
+    rec = tp / (tp + fn)
+    n_abn = int(y_test.sum())
+    z = 1.96
+    p = rec
+    den = 1.0 + z**2 / n_abn
+    center = (p + z**2 / (2.0 * n_abn)) / den
+    margin = z * np.sqrt((p * (1.0 - p) / n_abn) + (z**2 / (4.0 * n_abn * n_abn))) / den
     pol_rows.append({"Policy": name, "Time_Saved_%": round((1 - avg_steps/n_steps)*100, 2),
-                     "Full_Test_%": round(uncertain.mean()*100, 2), "Recall_%": round(tp/(tp+fn)*100, 2),
+                     "Full_Test_%": round(uncertain.mean()*100, 2), "Recall_%": round(rec*100, 2),
+                     "Wilson_Low_%": round((center - margin)*100, 2), "Wilson_High_%": round((center + margin)*100, 2),
                      "FPR_%": round(fp/(fp+tn)*100, 2), "FN": int(fn), "FP": int(fp)})
 pd.DataFrame(pol_rows)"""),
 
-    nbf.v4.new_markdown_cell("""**Conclusion.** Measuring only the first 40% of the sequence (61 of 152 steps) keeps 0.9991 ROC-AUC and 0.9922 PR-AUC. With the Balanced two-stage adaptive policy, 84.38% of dies pass early, 9.21% fail early, and only 6.41% escalate to the full test. That cuts average ATE test time by 56.03% while keeping the exact same 96.69% abnormal recall as running 100% of the sequence."""),
+    nbf.v4.new_markdown_cell("""**Conclusion.** Measuring only the first 40% of the sequence (61 of 152 steps) keeps 0.9991 ROC-AUC and 0.9922 PR-AUC. With the Balanced two-stage adaptive policy, 84.38% of traces pass early, 9.21% fail early, and only 6.41% escalate to the full sequence. That cuts average measured steps by 56.03% while keeping the same 96.69% abnormal recall as running 100% of the sequence (22 escapes; 95% Wilson CI 95.04%-97.81%). Ultra-Fast (20% prefix) saves 72.19% with 97.14% recall (19 escapes; 95% Wilson CI 95.58%-98.16%). The Wilson intervals overlap, so recall is a statistical tie. Balanced is kept as the documented operating point because of a pre-defined 40% waveform coverage floor before early exit. Ultra-Fast is the maximum-savings alternative."""),
 
     nbf.v4.new_markdown_cell("## Phase 4. Saved BI Charts and Illustrative ATE Economics"),
     nbf.v4.new_code_cell("""from IPython.display import Image, display
@@ -165,9 +177,10 @@ for fname in ["chart1_waveform_profiles.png", "chart2_truncation_tradeoff.png", 
 
     nbf.v4.new_markdown_cell("""## Limitations and Honest Caveats
 
-1. The UCR Wafer dataset records one inline sensor channel per wafer without wafer map coordinates or tester billing rates, so the dollar savings table is an illustrative cost model based on 10M dies per year and 2 to 6 second baseline test times.
-2. Every abnormal defect that escapes early screening carries a real downstream packaging or field return cost, so any production rollout needs a shadow-mode pilot before turning on early pass.
-3. Because supervised models only recognize historical failure shapes, keeping the unsupervised Isolation Forest guard active on sampled full-length tests is needed to catch brand-new process drift."""),
+1. The UCR Wafer rows are inline wafer-processing sensor traces from one sensor and one tool. They are a public analogue for a multi-step post-silicon ATE sequence. The dataset has no wafer map coordinates or tester billing rates, so the dollar savings table is an illustrative ATE scaling scenario per 10M SoC dies, assuming test time scales proportionally with measured waveform steps and using 2 to 6 second baseline test times.
+2. Every abnormal trace that escapes early screening carries a real downstream packaging or field return cost, so any production rollout needs a shadow-mode pilot before turning on early pass.
+3. Isolation Forest detects the labeled fault traces without using labels, at a 7.07% false-alarm rate (389 normal traces flagged). Using it to catch novel unseen drift is a pilot hypothesis for production streams. The illustrative retrain trigger is KS > 0.10; the observed maximum train-test KS on this dataset is 0.0629.
+4. `cv_target96_threshold` is chosen on train cross-validation to keep out-of-fold recall at or above 0.96. On the full-sequence Random Forest, holdout recall is 96.69% at threshold 0.50 and 90.68% at the CV-selected threshold 0.6785."""),
 ]
 
 nb["cells"] = cells
